@@ -1,6 +1,7 @@
 for file in $(ls -1 *.wav ); do
     while true; do 
-	aplay $file
+	echo "play $file"
+	paplay $file
 	echo "(g)ut (s)chlecht (n)ochmal (i)gnore"
 	input=
 	read -rsn1 input
