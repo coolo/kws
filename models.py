@@ -56,7 +56,7 @@ def create_model(model_settings):
     input_time_size = model_settings['spectrogram_length']
 
     # CNN part
-    first_filter_count = 96
+    first_filter_count = 128
     first_filter_height = 8
     first_filter_width = 2
     first_filter_stride_y = 3
@@ -79,13 +79,13 @@ def create_model(model_settings):
         first_filter_stride_y))
 
     # RNN part
-    RNN_units = 3
+    RNN_units = 8
     model.add(tf.keras.layers.Reshape(
         (first_conv_output_height, first_conv_output_width * first_filter_count)))
     model.add(tf.keras.layers.LSTM(RNN_units, name='lstm_1', return_sequences=True))
 
     model.add(tf.keras.layers.Flatten())
-    first_fc_output_channels = 5
+    first_fc_output_channels = 16
 
     dense1 = tf.keras.layers.Dense(first_fc_output_channels, activation='relu', name='dense1', kernel_regularizer=tf.keras.regularizers.l2(0.001))
     model.add(dense1)

@@ -45,14 +45,18 @@ WINDOW_STRIDE_MS = 0.010
 NFFT = 512
 
 
-def _calculate_mels_from_pcm(pcm: np.ndarray) -> np.ndarray:
+def _calculate_mels_from_pcm(
+    pcm: np.ndarray,
+    nfilt: int = DCT_COEFFICIENT_COUNT,
+    winlen: float = WINDOW_SIZE_MS,
+) -> np.ndarray:
     return np.float32(
         logfbank(
             pcm,
             SAMPLE_RATE,
             lowfreq=20.0,
-            nfilt=DCT_COEFFICIENT_COUNT,
-            winlen=WINDOW_SIZE_MS,
+            nfilt=nfilt,
+            winlen=winlen,
             winstep=WINDOW_STRIDE_MS,
             nfft=NFFT,
             preemph=0,
@@ -180,6 +184,12 @@ class Fetcher(threading.Thread):
         self.processor = processor
 
     def run(self):
+        # add_data returns an integer score in [0, 256]. The CLI threshold is
+        # specified as a probability in [0, 1], so convert it to the same scale.
+        threshold_score = self.detection_threshold_
+        if threshold_score <= 1.0:
+            threshold_score *= 256.0
+
         previous_top_label_time_ = 0
         while True:
             chunk = self.recorder.take_last_chunk(1)
@@ -202,8 +212,8 @@ class Fetcher(threading.Thread):
 
             time_since_last_top = current_time_ms - previous_top_label_time_
 
-            if rate > 3:
-                if not 'STREAM' in os.environ and rate >= self.detection_threshold_ and self.last_confidences[-2] >= self.detection_threshold_ and time_since_last_top > self.processor.suppression_ms_:
+            if rate > 3 and len(self.last_confidences) >= 2:
+                if not 'STREAM' in os.environ and rate >= threshold_score and self.last_confidences[-2] >= threshold_score and time_since_last_top > self.processor.suppression_ms_:
                     os.system('curl -s http://localhost:3838 &')
                     previous_top_label_time_ = current_time_ms
 
@@ -250,6 +260,17 @@ class RecognizeCommands(object):
         self.interpreter.allocate_tensors()
         self.input_details = self.interpreter.get_input_details()[0]
         self.output_details = self.interpreter.get_output_details()[0]
+        input_shape = self.input_details["shape"]
+        if len(input_shape) != 3 or int(input_shape[0]) != 1:
+            raise ValueError(
+                f"Expected fixed [1, time, features] model input, got {input_shape}"
+            )
+        self.feature_count_ = int(input_shape[2])
+        stride_samples = int(SAMPLE_RATE * WINDOW_STRIDE_MS)
+        window_samples = SAMPLE_RATE - (int(input_shape[1]) - 1) * stride_samples
+        if window_samples <= 0 or window_samples > SAMPLE_RATE:
+            raise ValueError(f"Cannot infer window length from model input shape {input_shape}")
+        self.window_size_ = window_samples / SAMPLE_RATE
         self.reset_fn = getattr(self.interpreter, "reset_all_variables", None)
 
     def add_data(self, data_bytes):
@@ -259,7 +280,9 @@ class RecognizeCommands(object):
         #t1 = time.time() * 1000
         input_data = np.frombuffer(data_bytes, dtype='i2')/pow(2, 15)
 
-        mels = _calculate_mels_from_pcm(input_data)
+        mels = _calculate_mels_from_pcm(
+            input_data, nfilt=self.feature_count_, winlen=self.window_size_
+        )
         tensor = np.expand_dims(mels, axis=0).astype(self.input_details['dtype'])
         if callable(self.reset_fn):
             self.reset_fn()
@@ -315,7 +338,7 @@ def main():
         '--detection_threshold',
         type=float,
         default=0.9,
-        help='Score required to trigger recognition.')
+        help='Probability threshold in [0, 1] required to trigger recognition.')
     parser.add_argument(
         '--suppression_ms',
         type=int,

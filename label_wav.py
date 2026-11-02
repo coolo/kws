@@ -49,7 +49,15 @@ class bcolors:
     BOLD = '\033[1m'
     UNDERLINE = '\033[4m'
 
-def calculate_one_sec_mels(wav_path, oneseconly=True, after=None, before=None, save_as=None):
+def calculate_one_sec_mels(
+    wav_path,
+    oneseconly=True,
+    after=None,
+    before=None,
+    save_as=None,
+    nfilt=DCT_COEFFICIENT_COUNT,
+    winlen=WINDOW_SIZE_MS,
+):
     w = wave.open(wav_path)
 
     assert(w.getnchannels() == 1)
@@ -85,8 +93,8 @@ def calculate_one_sec_mels(wav_path, oneseconly=True, after=None, before=None, s
         wav_data,
         w.getframerate(),
         lowfreq=20.0,
-        nfilt=DCT_COEFFICIENT_COUNT,
-        winlen=WINDOW_SIZE_MS,
+        nfilt=nfilt,
+        winlen=winlen,
         winstep=WINDOW_STRIDE_MS,
         nfft=NFFT,
         preemph=0,
@@ -99,10 +107,24 @@ def create_interpreter(model_path: Path, num_threads: int):
     return interpreter
 
 
+def _feature_config_for_input(input_shape):
+    """Infer log-filterbank settings from a fixed [batch, time, bins] input."""
+    if len(input_shape) != 3 or int(input_shape[0]) != 1:
+        raise ValueError(f"Expected fixed [1, time, features] model input, got {input_shape}")
+    time_steps = int(input_shape[1])
+    feature_count = int(input_shape[2])
+    stride_samples = int(SAMPLE_RATE * WINDOW_STRIDE_MS)
+    window_samples = SAMPLE_RATE - (time_steps - 1) * stride_samples
+    if window_samples <= 0 or window_samples > SAMPLE_RATE:
+        raise ValueError(f"Cannot infer window length from model input shape {input_shape}")
+    return feature_count, window_samples / SAMPLE_RATE
+
+
 def run_litert(wav_patterns: list[str], model_path: Path, threads: int):
     interpreter = create_interpreter(model_path, threads)
     input_details = interpreter.get_input_details()[0]
     output_details = interpreter.get_output_details()[0]
+    feature_count, window_size = _feature_config_for_input(input_details["shape"])
 
     np.set_printoptions(threshold=np.inf, linewidth=1000)
 
@@ -160,6 +182,18 @@ def run_litert(wav_patterns: list[str], model_path: Path, threads: int):
         'Y': np.array([8,8,9,9,9,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,7,7,7,7,7,7,7,7,7,7,7], dtype=np.float32) / 10,
         'Z': np.array([8,8,8,8,9,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8], dtype=np.float32) / 10,
     }
+
+    # The compact textual signature was originally defined for 36 bins.
+    # Resample those reference vectors when running a model with another
+    # filterbank width so --rename remains usable with the 40-bin model.
+    if feature_count != 36:
+        old_axis = np.linspace(0.0, 1.0, 36)
+        new_axis = np.linspace(0.0, 1.0, feature_count)
+        named_vectors = {
+            letter: np.interp(new_axis, old_axis, vector).astype(np.float32)
+            for letter, vector in named_vectors.items()
+        }
+
     def difference_between(vec1, vec2):
          return np.linalg.norm(vec1-vec2)
 
@@ -193,7 +227,14 @@ def run_litert(wav_patterns: list[str], model_path: Path, threads: int):
     astr = w.readframes(frames)
   
     def predict_wav(wav_path, before=None, after=None, save_as=None):
-        mels = calculate_one_sec_mels(wav_path, before=before, after=after, save_as=save_as)
+        mels = calculate_one_sec_mels(
+            wav_path,
+            before=before,
+            after=after,
+            save_as=save_as,
+            nfilt=feature_count,
+            winlen=window_size,
+        )
         tensor = np.expand_dims(mels, axis=0).astype(input_details['dtype'])
         reset_fn = getattr(interpreter, "reset_all_variables", None)
         if callable(reset_fn):

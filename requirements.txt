@@ -1,0 +1,7 @@
+# Runtime dependencies for listen.py on Raspberry Pi / Python 3.11.
+# python_speech_features is provided by the adjacent local module.
+# If pyalsaaudio builds from source on Debian: apt install build-essential
+# python3.11-dev libasound2-dev.
+ai-edge-litert==2.0.3
+numpy==2.3.5
+pyalsaaudio==0.11.0
