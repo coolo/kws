@@ -215,8 +215,8 @@ class Fetcher(threading.Thread):
                 best_match = None
 
             if rate > self.SAVE_MIN_RATE:
-                print('Confidence {} {}'.format(now,
-                      self.last_confidences), file=sys.stderr)
+                confidences = ', '.join(f'{c / 256:.2f}' for c in self.last_confidences)
+                print(f'Confidence {now} [{confidences}]', file=sys.stderr)
                 sys.stderr.flush()
                 if best_match is None:
                     best_match = (now, rate, now, chunk)
