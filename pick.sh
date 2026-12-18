@@ -1,4 +1,4 @@
-for file in $(ls -1 *.wav ); do
+for file in $(ls -1 *.wav | shuf); do
     while true; do 
 	echo "play $file"
 	paplay $file

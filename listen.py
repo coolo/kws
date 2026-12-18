@@ -166,6 +166,9 @@ class Recorder(threading.Thread):
 
 
 class Fetcher(threading.Thread):
+    SAVE_WINDOW_S = 2.0
+    SAVE_MIN_RATE = 30
+
     def __init__(self, recorder, detection_threshold):
         super(Fetcher, self).__init__()
         self.processor = None
@@ -191,24 +194,34 @@ class Fetcher(threading.Thread):
             threshold_score *= 256.0
 
         previous_top_label_time_ = 0
+        best_match = None
         while True:
             chunk = self.recorder.take_last_chunk(1)
             if not len(chunk):
                 time.sleep(0.1)
                 continue
 
-            current_time_ms = time.time() * 1000
+            now = time.time()
+            current_time_ms = now * 1000
             rate = int(self.processor.add_data(chunk) * 256 + 0.5)
             self.last_confidences.append(rate)
             if len(self.last_confidences) > 5:
                 self.last_confidences.pop(0)
 
-            if rate > 30:
-                print('Confidence {} {}'.format(time.time(),
+            if best_match is not None and now - best_match[0] >= self.SAVE_WINDOW_S:
+                _, best_rate, best_time, best_chunk = best_match
+                with open('out-%05d-%.2f.raw' % (best_rate, best_time), 'wb') as f:
+                    f.write(best_chunk)
+                best_match = None
+
+            if rate > self.SAVE_MIN_RATE:
+                print('Confidence {} {}'.format(now,
                       self.last_confidences), file=sys.stderr)
                 sys.stderr.flush()
-                with open('out-%05d-%.2f.raw' % (rate, time.time()), 'wb') as f:
-                    f.write(chunk)
+                if best_match is None:
+                    best_match = (now, rate, now, chunk)
+                elif rate > best_match[1]:
+                    best_match = (best_match[0], rate, now, chunk)
 
             time_since_last_top = current_time_ms - previous_top_label_time_
 
